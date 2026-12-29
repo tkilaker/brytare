@@ -1,0 +1,4 @@
+// Your own values go in Config/Local.xcconfig, which git ignores. See Config/Local.example.xcconfig.
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = com.example.brytare
+#include? "Local.xcconfig"

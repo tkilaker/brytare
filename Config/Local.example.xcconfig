@@ -1,0 +1,5 @@
+// Copy to Config/Local.xcconfig and fill in.
+// The team id is on developer.apple.com/account, under Membership details.
+DEVELOPMENT_TEAM = ABCDE12345
+// Any id of your own. Keep it once the app has its permission: a new id means a new question from macOS.
+PRODUCT_BUNDLE_IDENTIFIER = com.example.brytare

@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""hem: read Apple Home and control its lamps, sockets and scenes, through the Brytare app on this Mac.
+
+The app itself refuses locks, alarms, doors, heating, water and everything it doesn't know, also inside a scene.
+
+  hem status                    is the app running, may it read, and when must it be rebuilt
+  hem list [--room R] [--kind K]  everything in the home, with its state
+  hem get NAME [--room R]       every value of one accessory
+  hem rooms | scenes | automations
+
+  hem on NAME [PERCENT] [--room R]   turn a lamp or socket on, or set how bright it is (1-100)
+  hem off NAME [--room R]
+  hem color NAME COLOR [--room R]    white like 2700K or a color like #ff8800, on a lamp that is on
+  hem run SCENE
+
+Add --json for the full answer. --last skips asking the accessories and shows what Apple Home remembers.
+The column "control" says what the built-in lock allows: controllable, read-only, locked or unknown (refused).
+
+Exit codes: 0 ok, 2 wrong usage, 3 no match or several, 4 the app does not answer, 5 no access to Apple Home,
+6 refused by the lock, 7 the lamp or Apple Home did not do it.
+"""
+import argparse
+import colorsys
+import datetime
+import json
+import os
+import plistlib
+import re
+import socket
+import subprocess
+import sys
+import time
+
+APP = os.path.expanduser(os.environ.get("HEM_APP", "~/Applications/Brytare.app"))
+SOCKET = os.path.expanduser(os.environ.get("HEM_SOCKET", "~/Library/Application Support/Brytare/hem.sock"))
+MAX_ANSWER = 32 * 1024 * 1024
+CODES = {"no-access": 5, "not-loaded": 5, "bad-value": 2, "not-found": 3, "refused": 6, "no-contact": 7, "failed": 7}
+
+
+class Problem(Exception):
+    def __init__(self, code, text):
+        super().__init__(text)
+        self.code = code
+
+
+def ask_once(request, timeout):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(SOCKET)
+        s.sendall(json.dumps(request).encode() + b"\n")
+        data = bytearray()
+        while not data.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_ANSWER:
+                raise Problem(4, "The answer from Brytare is too big.")
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise Problem(4, "Brytare gave an answer that can't be read.") from None
+
+
+def ask(command, timeout=120, **extra):
+    request = {"command": command, **extra}
+    try:
+        answer = ask_once(request, timeout)
+    except (FileNotFoundError, ConnectionRefusedError):
+        start_app()
+        answer = ask_until_up(request, timeout)
+    except (socket.timeout, ConnectionError):
+        raise Problem(4, "Brytare is running but does not answer. Quit it and try again.") from None
+    if "error" in answer:
+        raise Problem(CODES.get(answer["error"], 4), answer.get("message", answer["error"]))
+    return answer
+
+
+def start_app():
+    if not os.path.isdir(APP):
+        raise Problem(4, f"Brytare is not installed at {APP}.")
+    left = signing_days_left()
+    if left is not None and left < 0:
+        raise Problem(4, "Brytare's signing has expired. Build it again with ./build.sh install.")
+    result = subprocess.run(["open", "-gja", APP], capture_output=True, text=True)
+    if result.returncode:
+        raise Problem(4, f"Brytare could not start: {result.stderr.strip()}")
+
+
+def ask_until_up(request, timeout):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        try:
+            return ask_once(request, timeout)
+        except (FileNotFoundError, ConnectionRefusedError):
+            continue
+        except (socket.timeout, ConnectionError):
+            break
+    raise Problem(4, "Brytare was started but does not answer.")
+
+
+def signing_expiry():
+    """The end date in the app's own signing profile, or None if there is none."""
+    try:
+        with open(os.path.join(APP, "Contents", "embedded.provisionprofile"), "rb") as f:
+            raw = f.read()
+        # The profile is a signed envelope around a plain property list.
+        start, end = raw.index(b"<?xml"), raw.index(b"</plist>") + len(b"</plist>")
+        return plistlib.loads(raw[start:end])["ExpirationDate"]
+    except (OSError, ValueError, KeyError, plistlib.InvalidFileException):
+        return None
+
+
+def signing_days_left():
+    end = signing_expiry()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    return None if end is None else (end - now).days
+
+
+# --- Showing -----------------------------------------------------------------
+
+def show(value):
+    v = value["value"]
+    if v is None:
+        return "?"
+    if isinstance(v, bool):
+        return "on" if v else "off"
+    units = {"celsius": "°C", "percentage": "%", "lux": " lx", "arcdegrees": "°", "seconds": " s"}
+    return f"{v:g}{units.get(value.get('unit') or '', '')}" if isinstance(v, (int, float)) else str(v)
+
+
+STATES = {   # what Apple's numbers mean, for the values where a number says nothing
+    "lock-state": ["unlocked", "locked", "jammed", "unknown"], "target-lock-state": ["unlocked", "locked"],
+    "door-state": ["open", "closed", "opening", "closing", "stopped"], "target-door-state": ["open", "closed"],
+    "alarm-state": ["home", "away", "night", "off", "triggered"], "target-alarm-state": ["home", "away", "night", "off"],
+    "contact": ["closed", "open"], "leak": ["no", "yes"], "smoke": ["no", "yes"], "occupancy": ["no", "yes"],
+    "carbon-monoxide": ["no", "yes"], "carbon-dioxide": ["no", "yes"], "low-battery": ["no", "yes"],
+    "heating-state": ["off", "heating", "cooling"], "target-heating-state": ["off", "heat", "cool", "auto"],
+    "active": ["off", "on"], "fault": ["no", "yes"], "tampered": ["no", "yes"], "filter-change": ["no", "yes"],
+    "air-quality": ["unknown", "excellent", "good", "fair", "inferior", "poor"],
+}
+
+
+def text(value):
+    v, names = value["value"], STATES.get(value["name"])
+    if names and isinstance(v, (int, bool)) and 0 <= int(v) < len(names):
+        return names[int(v)]
+    return show(value)
+
+
+HEADLINES = ["on", "active", "brightness", "lock-state", "door-state", "alarm-state", "contact", "motion", "occupancy",
+             "leak", "smoke", "carbon-monoxide", "position", "heating-state", "temperature", "target-temperature",
+             "humidity", "light-level", "air-quality", "volume", "low-battery"]
+
+
+def state(accessory):
+    if not accessory["reachable"]:
+        return "no contact"
+    values = [v for p in accessory["parts"] for v in p["values"]]
+    seen, out = set(), []
+    for name in HEADLINES:
+        for v in values:
+            if v["name"] != name or v["value"] is None or (name == "low-battery" and not v["value"]):
+                continue
+            shown = text(v) if name in ("on", "active", "brightness", "temperature") else f"{name} {text(v)}"
+            if (name, shown) not in seen:
+                seen.add((name, shown))
+                out.append(shown + ("" if v["fresh"] else "*"))
+    return ", ".join(out[:5]) or "-"
+
+
+def kinds(accessory):
+    parts = accessory["parts"]
+    main = [p["kind"] for p in parts if p["kind"] not in ("battery", "filter")] or [p["kind"] for p in parts]
+    return list(dict.fromkeys(main))
+
+
+def things(snapshot):
+    """The accessories, with lamps that Apple Home groups in a room put together as one."""
+    out = []
+    for home in snapshot["homes"]:
+        left = [{**a, "home": home["name"]} for a in home["accessories"]]
+        for group in home["groups"]:
+            members = [a for a in left if any(p["id"] in group["parts"] for p in a["parts"])]
+            if len(members) < 2 or len({a["room"] for a in members}) > 1:
+                continue
+            left = [a for a in left if a not in members]
+            locks = [a["protection"] for a in members]
+            left.append({**members[0], "id": group["id"], "name": group["name"], "group": len(members),
+                         "reachable": all(a["reachable"] for a in members),
+                         "protection": next((x for x in locks if x != "controllable"), "controllable"),
+                         "parts": [p for a in members for p in a["parts"]]})
+        out += sorted(left, key=lambda a: (a["room"], a["name"]))
+    return out
+
+
+def names(accessory):
+    """The name Apple Home shows sits on the lamp or socket itself. The accessory can still have the maker's name."""
+    if accessory.get("group"):
+        return [accessory["name"]]
+    shown = {p["name"] for p in accessory["parts"] if p["protection"] == "controllable"}
+    return [*(shown if len(shown) == 1 else []), accessory["name"]]
+
+
+def table(rows, header):
+    # Names can come from other makers' devices, so nothing in them may steer the terminal.
+    rows = [["".join(c if c.isprintable() else "?" for c in str(cell)) for cell in row] for row in [header, *rows]]
+    widths = [max(len(r[i]) for r in rows) for i in range(len(header))]
+    for row in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip())
+
+
+def everything(snapshot, what):
+    return [{**item, "home": home["name"]} for home in snapshot["homes"] for item in home[what]]
+
+
+def same(a, b):
+    return a.casefold() == b.casefold()
+
+
+# --- Commands ----------------------------------------------------------------
+
+def cmd_status(args):
+    answer = ask("status", timeout=10)
+    end, left = signing_expiry(), signing_days_left()
+    answer["signedUntil"] = end.date().isoformat() if end else None
+    answer["signingDaysLeft"] = left
+    if args.json:
+        return dump(answer)
+    print(f"Brytare {answer['version']}, controls lamps, sockets and scenes")
+    print(f"Access to Apple Home: {answer['access']}")
+    print(f"Homes: {answer['homes']}, accessories: {answer['accessories']}")
+    if end:
+        print(f"Must be built again before {end.date()} ({left} days left)")
+
+
+def cmd_list(args):
+    snapshot = ask("snapshot", fresh=not args.last)
+    found = [a for a in things(snapshot)
+             if (not args.room or same(a["room"], args.room)) and (not args.kind or args.kind in kinds(a))]
+    if args.json:
+        return dump(found)
+    if not found:
+        raise Problem(3, "Nothing matches.")
+    table([[a["room"] or "-", names(a)[0], ", ".join(kinds(a)), state(a), a["protection"]] for a in found],
+          ["room", "name", "kind", "state", "control"])
+    if any(not v["fresh"] for a in found if a["reachable"] for p in a["parts"] for v in p["values"]):
+        print("\n* the last value Apple Home remembers, not asked now", file=sys.stderr)
+
+
+def find(args, fresh):
+    everywhere = things(ask("snapshot", fresh=fresh))
+    found = [a for a in everywhere
+             if any(same(n, args.name) for n in names(a)) and (not args.room or same(a["room"], args.room))]
+    if len(found) != 1:
+        near = sorted({f"{names(a)[0]} ({a['room'] or '-'})" for a in found or everywhere
+                       if found or any(args.name.casefold() in n.casefold() for n in names(a))})
+        hint = f" Did you mean: {', '.join(near)}?" if near else ""
+        raise Problem(3, (f"{len(found)} accessories have that name. Add --room." if found
+                          else f'Nothing is called "{args.name}".') + hint)
+    return found[0]
+
+
+def cmd_get(args):
+    a = find(args, fresh=not args.last)
+    if args.json:
+        return dump(a)
+    print(f"{names(a)[0]}, {a['room'] or '-'}: {a['category']}, control: {a['protection']}"
+          + ("" if a["reachable"] else ", no contact"))
+    table([[p["name"], p["kind"], v["name"], text(v), "yes" if v["settable"] else "", "" if v["fresh"] else "old"]
+           for p in a["parts"] for v in p["values"]], ["part", "kind", "value", "now", "could be set", ""])
+
+
+def lamp(args):
+    """The lamp or socket and the parts of it that can be switched: more than one when lamps are grouped."""
+    a = find(args, fresh=False)
+    parts = [p for p in a["parts"] if any(v["name"] == "on" and v["settable"] for v in p["values"])]
+    if not parts:
+        raise Problem(6, f"{names(a)[0]} can't be controlled ({', '.join(kinds(a)) or 'unknown'}, {a['protection']}).")
+    return a, parts
+
+
+def change(a, parts, **wanted):
+    """Sets the values in the given order on every part, and shows what the lamps answer afterwards."""
+    changes = [{"name": name.replace("_", "-"), "to": to} for name, to in wanted.items()]
+    after = []
+    for part in parts:
+        answer = ask("set", timeout=60, part=part["id"], changes=changes)
+        now = {v["name"]: v["value"] for v in answer["values"]}
+        # Some lamps forget a level that is set while they are off, so set it once more now that the lamp is on.
+        again = [c for c in changes if c["name"] == "brightness" and abs((now["brightness"] or 0) - c["to"]) > 1]
+        after.append(ask("set", timeout=60, part=part["id"], changes=again) if again else answer)
+    a = {**a, "reachable": True, "parts": after}
+    print(f"{names(a)[0]}, {a['room'] or '-'}: {state(a)}")
+
+
+def cmd_on(args):
+    a, parts = lamp(args)
+    if args.percent is None:
+        return change(a, parts, on=True)
+    if not all(any(v["name"] == "brightness" and v["settable"] for v in p["values"]) for p in parts):
+        raise Problem(2, f"{names(a)[0]} can't be dimmed.")
+    change(a, parts, brightness=args.percent, on=True)
+
+
+def cmd_off(args):
+    change(*lamp(args), on=False)
+
+
+def cmd_color(args):
+    a, parts = lamp(args)
+    have = {v["name"]: v for v in parts[0]["values"] if v["settable"]}
+    if not all(v["value"] for p in parts for v in p["values"] if v["name"] == "on"):
+        raise Problem(2, f"{names(a)[0]} is off. Turn it on first.")
+    if white := re.fullmatch(r"(\d{4,5})K", args.color, re.IGNORECASE):
+        v = have.get("color-temperature") or no_color(a, "adjustable white")
+        mired = round(1_000_000 / int(white[1]))
+        if not v["min"] <= mired <= v["max"]:
+            raise Problem(2, f"{names(a)[0]} can be from {1_000_000 / v['max']:.0f}K to {1_000_000 / v['min']:.0f}K.")
+        return change(a, parts, color_temperature=mired)
+    if color := re.fullmatch(r"#?([0-9a-f]{6})", args.color, re.IGNORECASE):
+        if "hue" not in have:
+            no_color(a, "colors")
+        h, s, _ = colorsys.rgb_to_hsv(*(int(color[1][i:i + 2], 16) / 255 for i in (0, 2, 4)))
+        return change(a, parts, hue=round(h * 360), saturation=round(s * 100))
+    raise Problem(2, "Give the color as 2700K or #ff8800.")
+
+
+def no_color(a, what):
+    raise Problem(2, f"{names(a)[0]} has no {what}.")
+
+
+def cmd_run(args):
+    scenes = everything(ask("snapshot", fresh=False), "scenes")
+    found = [s for s in scenes if same(s["name"], args.name)]
+    if len(found) != 1:
+        near = sorted({s["name"] for s in scenes if args.name.casefold() in s["name"].casefold()})
+        raise Problem(3, f"{len(found)} scenes are called \"{args.name}\"." + (f" Did you mean: {', '.join(near)}?" if near else ""))
+    done = ask("run", timeout=60, scene=found[0]["id"])
+    print(f"Ran {done['name']}, {done['actions']} changes")
+
+
+def cmd_rooms(args):
+    homes = ask("snapshot", fresh=False)["homes"]
+    if args.json:
+        return dump([{"home": h["name"], "rooms": h["rooms"]} for h in homes])
+    table([[h["name"], r, sum(a["room"] == r for a in h["accessories"])] for h in homes for r in h["rooms"]],
+          ["home", "room", "accessories"])
+
+
+def cmd_scenes(args):
+    found = everything(ask("snapshot", fresh=False), "scenes")
+    if args.json:
+        return dump(found)
+    table([[s["name"], s["actions"] or "empty", s["protection"] if s["actions"] else "-"] for s in found],
+          ["scene", "actions", "control"])
+
+
+def cmd_automations(args):
+    found = everything(ask("snapshot", fresh=False), "automations")
+    if args.json:
+        return dump(found)
+    table([[a["name"], a["kind"], "on" if a["enabled"] else "off", ", ".join(a["scenes"])] for a in found],
+          ["automation", "kind", "enabled", "runs"])
+
+
+def dump(answer):
+    print(json.dumps(answer, ensure_ascii=False, indent=2))
+
+
+def main():
+    p = argparse.ArgumentParser(prog="hem", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    for name, run in [("status", cmd_status), ("list", cmd_list), ("get", cmd_get), ("rooms", cmd_rooms),
+                      ("scenes", cmd_scenes), ("automations", cmd_automations), ("on", cmd_on), ("off", cmd_off),
+                      ("color", cmd_color), ("run", cmd_run)]:
+        c = sub.add_parser(name)
+        c.set_defaults(run=run)
+        if name in ("get", "on", "off", "color", "run"):
+            c.add_argument("name")
+        if name not in ("on", "off", "color", "run"):
+            c.add_argument("--json", action="store_true")
+        if name == "on":
+            c.add_argument("percent", nargs="?", type=int, choices=range(1, 101), metavar="PERCENT")
+        if name == "color":
+            c.add_argument("color")
+        if name in ("list", "get", "on", "off", "color"):
+            c.add_argument("--room")
+        if name in ("list", "get"):
+            c.add_argument("--last", action="store_true")
+        if name == "list":
+            c.add_argument("--kind")
+    args = p.parse_args()
+    try:
+        args.run(args)
+    except Problem as problem:
+        print(f"hem: {problem}", file=sys.stderr)
+        return problem.code
+    except BrokenPipeError:   # for example `hem list | head`
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

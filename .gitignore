@@ -1,0 +1,4 @@
+xcuserdata/
+.DS_Store
+__pycache__/
+Config/Local.xcconfig
