@@ -2,11 +2,12 @@
 # ./build.sh check      compiles without signing, in a temporary folder. Installs and starts nothing.
 # ./build.sh register   once per app id: builds for iOS, which makes Xcode register the id with HomeKit.
 # ./build.sh install    builds, signs, checks and installs the app and the `hem` command, then starts it.
+# BIN_DIR=... ./build.sh install puts `hem` somewhere else than ~/bin.
 # register and install need Xcode signed in to your Apple account, and Config/Local.xcconfig (see README.md).
 set -eu
 cd "$(dirname "$0")"
 mode="${1:-}"
-case "$mode" in check|register|install) ;; *) sed -n '2,5p' "$0"; exit 2 ;; esac
+case "$mode" in check|register|install) ;; *) sed -n '2,6p' "$0"; exit 2 ;; esac
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/brytare.XXXXXX")
 trap 'rm -rf "$out"' EXIT
@@ -40,9 +41,10 @@ codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q com.apple.develo
     { echo "The signing profile is missing. Nothing was installed." >&2; exit 1; }
 
 pkill -x Brytare || true
-mkdir -p "$HOME/Applications" "$HOME/bin"
+bin="${BIN_DIR:-$HOME/bin}"
+mkdir -p "$HOME/Applications" "$bin"
 rm -rf "$HOME/Applications/Brytare.app"
 ditto "$app" "$HOME/Applications/Brytare.app"
-install -m 755 cli/hem "$HOME/bin/hem"
+install -m 755 cli/hem "$bin/hem"
 open "$HOME/Applications/Brytare.app"
-echo "Installed. If macOS asks about Apple Home, allow it. Then run: ~/bin/hem status"
+echo "Installed. If macOS asks about Apple Home, allow it. Then run: $bin/hem status"

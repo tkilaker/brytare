@@ -61,9 +61,22 @@ profile for HomeKit and does not offer one for apps signed with Developer ID, so
 3. Run `./build.sh register` once. It builds for iOS, which makes Xcode register your app id with HomeKit.
    A Mac build alone does not do that. This creates an app id and a certificate in your developer account.
 4. Run `./build.sh install`. It installs `~/Applications/Brytare.app` and `~/bin/hem`, and adds this Mac to your account's devices.
-5. Allow it when macOS asks about Apple Home. Then try `~/bin/hem list`.
+5. Allow it when macOS asks about Apple Home. Then try `~/bin/hem list`, and add `~/bin` to your `PATH` if it isn't there.
 
 The signing lasts about a year. `hem status` shows the date. Run `./build.sh install` again before then.
+
+## Settings
+
+Nothing about your home is in the code or in a file. Names, rooms, groups and scenes are read from Apple Home every time,
+so a change in the Home app shows at once.
+
+| Setting | Where | Default |
+|---|---|---|
+| Team id, app id | `Config/Local.xcconfig`, ignored by git. Example in `Config/Local.example.xcconfig` | none, you must fill it in |
+| Where `hem` is installed | `BIN_DIR=~/.local/bin ./build.sh install` | `~/bin` |
+| Which app and socket `hem` uses | the variables `HEM_APP` and `HEM_SOCKET` | `~/Applications/Brytare.app` and its own socket |
+
+What may be controlled is not a setting, on purpose. See above.
 
 ## Known limits
 
