@@ -115,7 +115,7 @@ enum Policy {
         "68": "battery", "79": "low-battery", "8F": "charging", "77": "fault", "7A": "tampered",
         "AB": "filter-life", "AC": "filter-change", "119": "volume", "11A": "mute", "E7": "input",
         "A9": "purifier-state", "A8": "target-purifier-state", "B3": "humidifier-state",
-        "B4": "target-humidifier-state", "D4": "remaining-time", "21B": "camera-on",
+        "B4": "target-humidifier-state", "D4": "remaining-time", "21B": "camera-on", "CB": "button",
     ]
 
     /// The only values that may be set, by the command or by a scene.

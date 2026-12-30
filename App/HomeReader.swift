@@ -195,8 +195,33 @@ final class HomeReader: NSObject, HMHomeManagerDelegate {
 
     private func describe(_ t: HMTrigger) -> Automation {
         let kind = t is HMTimerTrigger ? "timer" : t is HMEventTrigger ? "event" : "other"
+        let event = t as? HMEventTrigger
         return Automation(id: t.uniqueIdentifier.uuidString, name: t.name, enabled: t.isEnabled, kind: kind,
-                          scenes: t.actionSets.map(\.name).sorted())
+                          scenes: t.actionSets.map(\.name).sorted(),
+                          when: event?.events.map(describe) ?? [],
+                          conditions: event?.predicate != nil,
+                          own: t.actionSets.filter { $0.actionSetType == HMActionSetTypeTriggerOwned }
+                              .flatMap { $0.actions.map(describe) }.sorted())
+    }
+
+    private func describe(_ e: HMEvent) -> String {
+        guard let e = e as? HMCharacteristicEvent<NSCopying> else { return String(describing: type(of: e)) }
+        let c = e.characteristic
+        guard c.characteristicType == HMCharacteristicTypeInputEvent else { return describe(c, e.triggerValue) }
+        let presses = ["single press", "double press", "long press"]
+        let press = (e.triggerValue as? NSNumber).flatMap { presses.indices.contains($0.intValue) ? presses[$0.intValue] : nil }
+        let index = c.service?.characteristics.first { $0.characteristicType == HMCharacteristicTypeLabelIndex }?.value as? NSNumber
+        return "\(c.service?.accessory?.name ?? "removed accessory"), button \(index?.stringValue ?? "?"), \(press ?? "any press")"
+    }
+
+    private func describe(_ a: HMAction) -> String {
+        guard let write = a as? HMCharacteristicWriteAction<NSCopying> else { return String(describing: type(of: a)) }
+        return describe(write.characteristic, write.targetValue)
+    }
+
+    private func describe(_ c: HMCharacteristic, _ value: Any?) -> String {
+        let name = c.service?.name ?? c.service?.accessory?.name ?? "removed accessory"
+        return "\(name): \(Policy.valueName(c.characteristicType) ?? c.localizedDescription) \(value.map { "\($0)" } ?? "any")"
     }
 }
 

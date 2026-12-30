@@ -68,6 +68,12 @@ struct Automation: Codable {
     var enabled: Bool
     var kind: String
     var scenes: [String]
+    /// What starts it, for example which button and which kind of press.
+    var when: [String] = []
+    /// true: it also has conditions, such as a time of day, which are not described here.
+    var conditions = false
+    /// What it does by itself, outside the named scenes.
+    var own: [String] = []
 }
 
 struct Status: Codable {
