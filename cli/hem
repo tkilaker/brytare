@@ -7,6 +7,7 @@ The app itself refuses locks, alarms, doors, heating, water and everything it do
   hem list [--room R] [--kind K]  everything in the home, with its state
   hem get NAME [--room R]       every value of one accessory
   hem rooms | scenes | automations
+  hem listen [SECONDS]          wait for the next press of a remote, and say which one it was
 
   hem on NAME [PERCENT] [--room R]   turn a lamp or socket on, or set how bright it is (1-100)
   hem off NAME [--room R]
@@ -365,6 +366,18 @@ def cmd_automations(args):
             ", ".join(a["scenes"] + a["own"])] for a in found], ["automation", "enabled", "when", "runs"])
 
 
+def cmd_listen(args):
+    answer = ask("listen", timeout=args.seconds + 180, seconds=args.seconds)
+    if args.json:
+        return dump(answer)
+    print(f"Listened to {answer['buttons']} buttons and {answer['others']} other values.")
+    for name in answer["failed"]:
+        print(f"Could not listen to {name}")
+    for e in answer["events"]:
+        at = datetime.datetime.fromisoformat(e["at"].replace("Z", "+00:00")).astimezone()
+        print(f"{at:%H:%M:%S}  {e['what']}")
+
+
 def dump(answer):
     print(json.dumps(answer, ensure_ascii=False, indent=2))
 
@@ -373,7 +386,7 @@ def main():
     p = argparse.ArgumentParser(prog="hem", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
     for name, run in [("status", cmd_status), ("list", cmd_list), ("get", cmd_get), ("rooms", cmd_rooms),
-                      ("scenes", cmd_scenes), ("automations", cmd_automations), ("on", cmd_on), ("off", cmd_off),
+                      ("scenes", cmd_scenes), ("automations", cmd_automations), ("listen", cmd_listen), ("on", cmd_on), ("off", cmd_off),
                       ("color", cmd_color), ("run", cmd_run)]:
         c = sub.add_parser(name)
         c.set_defaults(run=run)
@@ -381,6 +394,8 @@ def main():
             c.add_argument("name")
         if name not in ("on", "off", "color", "run"):
             c.add_argument("--json", action="store_true")
+        if name == "listen":
+            c.add_argument("seconds", nargs="?", type=int, default=60)
         if name == "on":
             c.add_argument("percent", nargs="?", type=int, choices=range(1, 101), metavar="PERCENT")
         if name == "color":

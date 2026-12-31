@@ -76,6 +76,19 @@ struct Automation: Codable {
     var own: [String] = []
 }
 
+/// What happened while the app listened.
+struct Heard: Codable {
+    var buttons: Int        // how many buttons it could listen to
+    var others: Int         // and how many other values
+    var failed: [String]    // buttons it could not listen to
+    var events: [Event]
+}
+
+struct Event: Codable {
+    var at: Date
+    var what: String
+}
+
 struct Status: Codable {
     var version: String
     var access: String      // allowed, denied, restricted, not-asked
@@ -108,11 +121,12 @@ enum JSONValue: Codable, Equatable {
 }
 
 struct Request: Codable {
-    var command: String     // status, snapshot, set, run
+    var command: String     // status, snapshot, listen, set, run
     var fresh: Bool?
     var part: String?       // set: the id of the lamp or socket
     var changes: [Change]?  // set: done in this order
     var scene: String?      // run: the id of the scene
+    var seconds: Double?    // listen: how long to wait for a button
 }
 
 struct Change: Codable {

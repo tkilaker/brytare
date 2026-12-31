@@ -23,9 +23,12 @@ The names are Swedish: *brytare* is a switch and *hem* is home.
 | `hem get NAME` | `hem off NAME` |
 | `hem rooms`, `hem scenes`, `hem automations` | `hem color NAME 2700K` or `hem color NAME "#ff8800"` |
 | `hem status` | `hem run SCENE` |
+| `hem listen [SECONDS]` | |
 
 - Names are the ones in the Home app, in any mix of large and small letters. Add `--room` when a name exists in several rooms.
 - Lamps that you have grouped in the Home app, like two bulbs in one fixture, act as one.
+- `hem listen` waits for the next press of a remote and says which one it was. Useful when you don't know which name in the Home app
+  is the remote on the wall. It waits 60 seconds unless you say otherwise, at most an hour.
 - The commands that show something can also give JSON, with `--json`. `hem --help` lists the exit codes.
 
 ## What it refuses
@@ -80,8 +83,8 @@ What may be controlled is not a setting, on purpose. See above.
 
 ## Known limits
 
-- Used on one Mac (Apple silicon, macOS 27, Xcode 27) and in one home so far. Turning on and off, brightness and color are tested on a real lamp. Sockets,
-  scenes and grouped lamps are tested only against a made-up home.
+- Used on one Mac (Apple silicon, macOS 27, Xcode 27) and in one home so far. Lamps, grouped lamps, scenes
+  and listening for a remote are tested on real things. Sockets are tested only against a made-up home.
 - The commands only do on, off, brightness and color. Blinds, fan speed and volume need a scene.
 - HomePod and Apple TV did not show up in the home it was tried in.
 - The Mac must be awake with you logged in, because Brytare is an app and not a system service.

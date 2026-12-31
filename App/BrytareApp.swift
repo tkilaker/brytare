@@ -46,10 +46,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             case .success(let snapshot): return Wire.encode(snapshot)
             case .failure(let error): return Wire.encode(error.failure)
             }
+        case "listen":
+            switch await reader.listen(seconds: request.seconds ?? 60) {
+            case .success(let heard): return Wire.encode(heard)
+            case .failure(let error): return Wire.encode(error.failure)
+            }
         case "set": return await reader.set(request)
         case "run": return await reader.run(request)
         default:
-            return Wire.encode(Failure(error: "unknown-command", message: "There is only status, snapshot, set and run."))
+            return Wire.encode(Failure(error: "unknown-command", message: "There is only status, snapshot, listen, set and run."))
         }
     }
 }
